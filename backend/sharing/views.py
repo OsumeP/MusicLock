@@ -75,12 +75,15 @@ class SongShareView(APIView):
             return _song_not_found()
         except RECIPIENT_ERRORS as error:
             return _recipient_error(error)
-        except services.ShareLimitReached:
-            return _error(
-                "El plan Free permite compartir cada canción con un máximo de 5 personas.",
+        except services.ShareLimitReached as error:
+            people = "persona" if error.limit == 1 else "personas"
+            response = _error(
+                f"El plan {error.plan_name} permite compartir cada canción con un máximo de {error.limit} {people}.",
                 "share_limit_reached",
                 status.HTTP_403_FORBIDDEN,
             )
+            response.data["limit"] = error.limit
+            return response
         return Response(ShareSerializer(share).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
     def delete(self, request, song_id, username):

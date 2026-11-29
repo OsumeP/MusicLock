@@ -121,7 +121,7 @@ class SharedBlobTests(SharedWithMeTestCase):
 
         response = self.shared_download()
 
-        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["code"], "download_limit_reached")
         self.assertEqual(OriginalDownload.objects.filter(user=self.beto).count(), 10)
 

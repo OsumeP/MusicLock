@@ -23,6 +23,7 @@ const beto = { id: 2, email: 'beto@x.com', username: 'beto', hasKeyPair: true } 
 let calls: string[]
 let revoked: boolean
 let createdUrls: Blob[]
+let refreshUser: ReturnType<typeof vi.fn>
 
 async function setup() {
   // Lado de Ana: sube y comparte con la clave pública de Beto.
@@ -64,7 +65,7 @@ async function setup() {
     }),
   )
 
-  const auth = { session: { status: 'ready', user: beto, masterKey: betoMaster } } as AuthContextValue
+  const auth = { session: { status: 'ready', user: beto, masterKey: betoMaster }, refreshUser } as unknown as AuthContextValue
   render(
     <AuthContext.Provider value={auth}>
       <PlayerProvider>
@@ -83,6 +84,7 @@ describe('SharedWithMePage', () => {
     calls = []
     revoked = false
     createdUrls = []
+    refreshUser = vi.fn(async () => {})
     tokenStore.set({ access: 'token' })
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
       createdUrls.push(blob as Blob)
@@ -133,10 +135,14 @@ describe('SharedWithMePage', () => {
 
     await u.click(await screen.findByRole('button', { name: 'Descargar Brisa' }))
 
-    await waitFor(() => expect(calls).toContain(`/api/shared/${SONG_ID}/download`))
-    expect(calls).toContain('/api/me/keypair')
-    expect(createdUrls).toHaveLength(1)
+    // Esperar el resultado del descifrado, no solo el fetch: si la prueba termina
+    // antes, el descifrado pendiente contamina la siguiente.
+    await waitFor(() => expect(createdUrls).toHaveLength(1), { timeout: 10_000 })
     expect(new Uint8Array(await createdUrls[0].arrayBuffer())).toEqual(original)
+    expect(calls).toContain(`/api/shared/${SONG_ID}/download`)
+    expect(calls).not.toContain(`/api/shared/${SONG_ID}/blob`) // la ruta sin cuota no se usa
+    expect(calls).toContain('/api/me/keypair')
+    await waitFor(() => expect(refreshUser).toHaveBeenCalled()) // recarga la cuota mostrada
   })
 
   it('si Ana revocó, al reproducir se explica que ya no hay acceso', async () => {

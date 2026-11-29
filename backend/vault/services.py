@@ -144,7 +144,15 @@ class BlobMissing(Exception):
 
 
 class DownloadLimitReached(Exception):
-    """El usuario agotó las descargas originales permitidas en el mes calendario."""
+    """El usuario agotó las descargas originales permitidas en el mes calendario.
+
+    Lleva el límite y el plan para que el mensaje salga de `Plan` y no de valores fijos.
+    """
+
+    def __init__(self, *, limit: int, plan_name: str):
+        super().__init__(f"{plan_name}: {limit} descargas por mes")
+        self.limit = limit
+        self.plan_name = plan_name
 
 
 def _current_month_window(at=None):
@@ -181,7 +189,7 @@ def consume_download_allowance(user: User) -> None:
     limit = locked_user.active_plan.max_monthly_downloads
     used = monthly_download_count(locked_user)
     if limit is not None and used >= limit:
-        raise DownloadLimitReached
+        raise DownloadLimitReached(limit=limit, plan_name=locked_user.active_plan.name)
     OriginalDownload.objects.create(user=locked_user)
 
 

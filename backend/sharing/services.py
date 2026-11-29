@@ -31,6 +31,11 @@ class CannotShareWithSelf(Exception):
 class ShareLimitReached(Exception):
     """El plan del propietario alcanzó el máximo de destinatarios por canción."""
 
+    def __init__(self, *, limit: int, plan_name: str):
+        super().__init__(f"{plan_name}: {limit} destinatarios por canción")
+        self.limit = limit
+        self.plan_name = plan_name
+
 
 def find_recipient(owner: User, query: str) -> User:
     """
@@ -68,16 +73,17 @@ def share_song(owner: User, song_id, recipient_username: str, *, wrapped_file_ke
     Volver a compartir reemplaza la File Key envuelta y el rol (Accesos FR-04).
     """
     # Bloquear la fila de la canción serializa altas concurrentes de destinatarios
-    # y evita que dos solicitudes simultáneas superen el límite Free de cinco.
+    # y evita que dos solicitudes simultáneas superen el límite del plan.
     song = Song.objects.select_for_update().filter(owner=owner, uuid=song_id).first()
     if song is None:
         raise SongNotFound
     recipient = find_recipient(owner, recipient_username)
 
     existing = SongShare.objects.filter(song=song, recipient=recipient).first()
-    limit = owner.active_plan.max_shared_recipients
+    plan = owner.active_plan
+    limit = plan.max_shared_recipients
     if existing is None and limit is not None and SongShare.objects.filter(song=song).count() >= limit:
-        raise ShareLimitReached
+        raise ShareLimitReached(limit=limit, plan_name=plan.name)
 
     return SongShare.objects.update_or_create(
         song=song,

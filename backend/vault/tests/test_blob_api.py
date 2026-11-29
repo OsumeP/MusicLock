@@ -105,9 +105,21 @@ class SongBlobApiTests(TempLocalStorageMixin, APITestCase):
 
         rejected = self.download_original()
 
-        self.assertEqual(rejected.status_code, 429)
+        self.assertEqual(rejected.status_code, 403)
         self.assertEqual(rejected.json()["code"], "download_limit_reached")
+        self.assertEqual(rejected.json()["limit"], 10)
         self.assertEqual(OriginalDownload.objects.filter(user=self.ana).count(), 10)
+
+    def test_the_rejection_message_follows_the_limit_configured_in_the_plan(self):
+        Plan.objects.filter(code=Plan.FREE).update(max_monthly_downloads=3)
+        OriginalDownload.objects.bulk_create([OriginalDownload(user=self.ana) for _ in range(3)])
+
+        rejected = self.download_original()
+
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(rejected.json()["limit"], 3)
+        self.assertIn("3 descargas", rejected.json()["detail"])
+        self.assertIn("Free", rejected.json()["detail"])
 
     def test_premium_plan_has_unlimited_original_downloads(self):
         self.ana.active_plan = Plan.objects.get(code=Plan.PREMIUM)

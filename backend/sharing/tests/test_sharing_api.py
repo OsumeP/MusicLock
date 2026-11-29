@@ -162,7 +162,20 @@ class ShareTests(SharingTestCase):
 
         self.assertEqual(rejected.status_code, 403)
         self.assertEqual(rejected.json()["code"], "share_limit_reached")
+        self.assertEqual(rejected.json()["limit"], 5)
+        self.assertIn("máximo de 5 personas", rejected.json()["detail"])
         self.assertEqual(SongShare.objects.filter(song=self.song).count(), 5)
+
+    def test_the_share_limit_comes_from_the_owner_plan(self):
+        Plan.objects.filter(code=Plan.FREE).update(max_shared_recipients=1)
+        self.ana.active_plan.refresh_from_db()  # force_authenticate reutiliza esta instancia
+        self.share(username=self.beto.username)
+
+        rejected = self.share(username=self.carla.username)
+
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(rejected.json()["limit"], 1)
+        self.assertIn("máximo de 1 persona.", rejected.json()["detail"])
 
     def test_updating_an_existing_share_is_allowed_when_the_limit_is_reached(self):
         recipients = [self.beto, self.carla]

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
+import type { Plan } from '../api/auth'
 import { ApiError } from '../api/client'
 import { setFavorite, type Song } from '../api/songs'
 import { useAuth } from '../auth/session'
@@ -14,6 +15,14 @@ import type { RowActions } from './SongTable'
 export interface Notice {
   tone: 'error' | 'info'
   text: string
+}
+
+/** Aviso de cuota agotada (BR-12) con el límite que define el plan, no un valor fijo. */
+export function downloadLimitMessage(plan: Plan): string {
+  const limit = plan.maxMonthlyDownloads
+  return limit == null
+    ? `Alcanzaste el límite de descargas originales del plan ${plan.name} este mes.`
+    : `Alcanzaste las ${limit} descargas originales que permite el plan ${plan.name} este mes. Podrás volver a descargar el próximo mes.`
 }
 
 /**
@@ -71,13 +80,13 @@ export function useSongActions({
         await downloadOriginalSong(song, session.masterKey)
         // Actualiza el contador de cuota en el contexto; un fallo de /me no debe
         // convertir una descarga que ya terminó en un aviso de error.
-        if (typeof refreshUser === 'function') void refreshUser().catch(() => undefined)
+        void refreshUser().catch(() => undefined)
       } catch (error) {
         setNotice({
           tone: 'error',
           text:
             error instanceof ApiError && error.code === 'download_limit_reached'
-              ? 'Alcanzaste las 10 descargas originales permitidas por el plan Free este mes. Podrás volver a descargar el próximo mes.'
+              ? downloadLimitMessage(session.user.plan)
               : `No se pudo descargar “${song.title}”.`,
         })
       } finally {

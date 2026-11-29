@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react'
 
+import type { Plan } from '../api/auth'
 import { ApiError } from '../api/client'
 import { listShares, lookupRecipient, revokeShare, shareSong, type Recipient, type Share } from '../api/sharing'
 import type { Song } from '../api/songs'
@@ -14,11 +15,23 @@ function lookupErrorMessage(error: unknown): string {
     if (error.code === 'recipient_not_found') return 'No hay ninguna cuenta con ese correo o usuario.'
     if (error.code === 'self_share') return 'No puedes compartir contigo.'
     if (error.code === 'recipient_without_key') return 'Esa persona aún no tiene clave para compartir: debe iniciar sesión en MusicLock una vez.'
-    if (error.code === 'share_limit_reached') return 'El plan Free permite compartir cada canción con un máximo de 5 personas. Para añadir más, el propietario necesita Premium.'
     if (error.status === 429) return 'Demasiadas búsquedas. Espera un minuto.'
   }
   if (error instanceof TypeError) return 'Sin conexión con el servidor.'
   return 'No se pudo buscar a esa persona.'
+}
+
+/** Errores al compartir: el límite de destinatarios (BR-13) sale del plan, no de un valor fijo. */
+function shareErrorMessage(error: unknown, plan: Plan | null): string {
+  if (error instanceof InvalidPublicKeyError) return 'La clave pública de esa persona no es válida.'
+  if (error instanceof ApiError && error.code === 'share_limit_reached') {
+    const limit = plan?.maxSharedRecipients
+    if (plan && limit != null) {
+      return `El plan ${plan.name} permite compartir cada canción con un máximo de ${limit} ${limit === 1 ? 'persona' : 'personas'}. Revoca un acceso para añadir a alguien más.`
+    }
+    return 'Alcanzaste el máximo de personas con las que tu plan permite compartir esta canción.'
+  }
+  return lookupErrorMessage(error)
 }
 
 interface Found extends Recipient {
@@ -38,6 +51,7 @@ export function ShareSongModal({ song, onClose }: { song: Song; onClose: () => v
   const headingId = useId()
   const { session } = useAuth()
   const masterKey = session.status === 'ready' ? session.masterKey : null
+  const plan = session.status === 'ready' ? session.user.plan : null
 
   const [shares, setShares] = useState<Share[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -86,7 +100,7 @@ export function ShareSongModal({ song, onClose }: { song: Song; onClose: () => v
       setFound(null)
       setQuery('')
     } catch (err) {
-      setError(err instanceof InvalidPublicKeyError ? 'La clave pública de esa persona no es válida.' : lookupErrorMessage(err))
+      setError(shareErrorMessage(err, plan))
     } finally {
       setSharing(false)
     }
