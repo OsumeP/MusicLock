@@ -20,6 +20,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: apiTarget, changeOrigin: true },
     },
+    allowedHosts: ['jmpizza.dev', '.jmpizza.dev', 'localhost'],
   },
   test: {
     environment: 'jsdom',
@@ -28,5 +29,8 @@ export default defineConfig({
     // Varios tests usan criptografía real (PBKDF2 de 600 000 iteraciones, RSA-3072):
     // con los archivos en paralelo, 5 s por test no alcanza en máquinas lentas o en CI.
     testTimeout: 15_000,
+  },
+  preview: {
+    allowedHosts: ['jmpizza.dev', '.jmpizza.dev', 'localhost']
   },
 })
