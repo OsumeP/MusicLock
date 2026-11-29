@@ -14,7 +14,11 @@ import { createKeyPair, decryptSharedAudio, encryptAudio, publicKeyFingerprint, 
 import { generateMasterKey } from '../crypto/keys'
 import { ShareSongModal } from './ShareSongModal'
 
-const ana = { id: 1, email: 'ana@x.com', username: 'ana', hasKeyPair: true } as User
+const ana = {
+  id: 1, email: 'ana@x.com', username: 'ana', hasKeyPair: true,
+  // Límite distinto de 5 para comprobar que el mensaje sale del plan y no de un valor fijo.
+  plan: { code: 'free', name: 'Free', maxStorageBytes: 0, maxFileSizeBytes: 0, maxMonthlyDownloads: 10, maxSharedRecipients: 3 },
+} as User
 
 interface Call {
   url: string
@@ -24,6 +28,7 @@ interface Call {
 
 let calls: Call[]
 let shares: { recipient: string; role: string; created_at: string }[]
+let shareLimitReached: boolean
 let beto: { masterKey: CryptoKey; keyPair: KeyPairRegistration }
 
 const json = (body: unknown, status = 200) => new Response(status === 204 ? null : JSON.stringify(body), { status })
@@ -40,6 +45,7 @@ function fakeServer(url: string, method: string): Response {
   if (path.endsWith('/shares')) return json(shares)
   const share = path.match(/\/shares\/(.+)$/)
   if (share && method === 'PUT') {
+    if (shareLimitReached) return json({ detail: 'x', code: 'share_limit_reached', limit: 3 }, 403)
     const created = { recipient: decodeURIComponent(share[1]), role: 'query', created_at: new Date().toISOString() }
     shares = [created, ...shares.filter((s) => s.recipient !== created.recipient)]
     return json(created, 201)
@@ -80,6 +86,7 @@ async function setup(initialShares: typeof shares = []) {
 describe('ShareSongModal', () => {
   beforeEach(async () => {
     calls = []
+    shareLimitReached = false
     tokenStore.set({ access: 'token' })
     const masterKey = await generateMasterKey()
     beto = { masterKey, keyPair: await createKeyPair(masterKey) }
@@ -160,4 +167,19 @@ describe('ShareSongModal', () => {
     await waitFor(() => expect(within(list).queryByText('beto')).not.toBeInTheDocument())
     expect(within(list).getByText('carla')).toBeInTheDocument()
   })
+
+  it('si el plan llegó al máximo de destinatarios, lo explica con el límite del plan', async () => {
+    const u = userEvent.setup()
+    await setup()
+    shareLimitReached = true
+
+    await u.type(await screen.findByLabelText('Correo o usuario con quien compartir'), 'beto')
+    await u.click(screen.getByRole('button', { name: /buscar/i }))
+    await u.click(within(await screen.findByLabelText('Destinatario beto')).getByRole('button', { name: 'Compartir con beto' }))
+
+    expect(
+      await screen.findByText(/El plan Free permite compartir cada canción con un máximo de 3 personas\./, {}, { timeout: 10_000 }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/se compartió con beto/)).not.toBeInTheDocument()
+  }, 30_000)
 })

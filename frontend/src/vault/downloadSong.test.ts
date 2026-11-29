@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { toSong } from '../api/songs'
 import { tokenStore } from '../api/tokens'
-import { encryptAudio } from '../crypto'
+import { encryptAudio, exportFileKeyForPublishing } from '../crypto'
 import { generateMasterKey } from '../crypto/keys'
 import { downloadOriginalSong, safeFileName } from './downloadSong'
 
@@ -56,7 +56,7 @@ describe('downloadOriginalSong', () => {
 
     await downloadOriginalSong(song, masterKey)
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/songs/abc/blob', expect.anything())
+    expect(fetchMock).toHaveBeenCalledWith('/api/songs/abc/download', expect.anything())
     expect(clicked).toEqual([{ href: 'blob:musiclock/descarga', download: 'Nocturno- versión 2.mp3' }])
     expect(created[0].type).toBe('audio/mpeg')
     expect(new Uint8Array(await created[0].arrayBuffer())).toEqual(original)
@@ -64,5 +64,27 @@ describe('downloadOriginalSong', () => {
 
     vi.runAllTimers()
     expect(revoked).toEqual(['blob:musiclock/descarga'])
+  })
+
+  it('una canción pública de otro usuario se descarga por Comunidad, con la llave pública y contando el cupo', async () => {
+    const anaMaster = await generateMasterKey()
+    const original = new Uint8Array(3000).fill(4)
+    const encrypted = await encryptAudio(new Blob([original]), anaMaster)
+    const publicFileKey = await exportFileKeyForPublishing(encrypted, anaMaster)
+    const ciphertext = await encrypted.ciphertext.arrayBuffer()
+    const fetchMock = vi.fn(async () => new Response(ciphertext))
+    vi.stubGlobal('fetch', fetchMock)
+    const song = {
+      ...toSong({
+        id: 'pub', title: 'Pública', artist: '', duration: 1, size: ciphertext.byteLength,
+        creation_date: '', file_iv: encrypted.fileIv, wrapped_file_key: '', wrapped_key_iv: '',
+      }),
+      publicInfo: { owner: 'ana', publicFileKey, isMine: false, commentCount: 0, isFollowing: false },
+    }
+
+    await downloadOriginalSong(song, await generateMasterKey()) // la Master Key de Beto no sirve aquí
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/community/songs/pub/download', expect.anything())
+    expect(new Uint8Array(await created[0].arrayBuffer())).toEqual(original)
   })
 })

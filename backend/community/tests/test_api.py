@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from accounts.models import User
-from vault.models import Song, Visibility
+from vault.models import OriginalDownload, Song, Visibility
 from vault.storage import get_blob_storage
 from vault.tests.helpers import TempLocalStorageMixin
 from community.models import Comment
@@ -186,6 +186,46 @@ class CommunityApiTests(TempLocalStorageMixin, APITestCase):
         self.assertEqual(response["Content-Type"], "application/octet-stream")
         self.assertEqual(response["Content-Length"], str(len(ciphertext)))
         self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_playing_a_public_song_does_not_consume_a_download(self):
+        song = self.make_song(size=1000)
+        self.put_blob(song, os.urandom(1000))
+
+        b"".join(self.client.get(self.blob_url(song)).streaming_content)
+
+        self.assertFalse(OriginalDownload.objects.exists())
+
+    def test_downloading_a_public_song_consumes_the_downloader_quota(self):
+        ciphertext = os.urandom(1000)
+        song = self.make_song(size=len(ciphertext))
+        self.put_blob(song, ciphertext)
+
+        response = self.client.get(reverse("community-song-download", args=[song.uuid]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), ciphertext)
+        self.assertEqual(OriginalDownload.objects.filter(user=self.ana).count(), 1)
+        self.assertFalse(OriginalDownload.objects.filter(user=self.beto).exists())
+
+    def test_public_download_is_rejected_when_the_free_quota_is_exhausted(self):
+        song = self.make_song(size=1000)
+        self.put_blob(song, os.urandom(1000))
+        OriginalDownload.objects.bulk_create([OriginalDownload(user=self.ana) for _ in range(10)])
+
+        response = self.client.get(reverse("community-song-download", args=[song.uuid]))
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "download_limit_reached")
+        self.assertEqual(OriginalDownload.objects.filter(user=self.ana).count(), 10)
+
+    def test_private_song_download_is_404_and_does_not_consume_a_download(self):
+        song = self.make_song(public=False, size=1000)
+        self.put_blob(song, os.urandom(1000))
+
+        response = self.client.get(reverse("community-song-download", args=[song.uuid]))
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(OriginalDownload.objects.exists())
 
     def test_blob_of_a_private_song_is_404_for_everyone(self):
         ciphertext = os.urandom(1000)

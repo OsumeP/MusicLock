@@ -62,6 +62,17 @@ class CommunitySongBlobView(APIView):
     def get(self, request, song_id):
         return serve_encrypted_blob(lambda: services.open_public_blob(song_id))
 
+
+class CommunitySongDownloadView(APIView):
+    """
+    GET /api/community/songs/{id}/download — descarga original de una canción
+    pública; consume el cupo mensual de quien descarga (BR-12). `/blob` es para
+    reproducir y no cuenta.
+    """
+
+    def get(self, request, song_id):
+        return serve_encrypted_blob(lambda: services.open_public_download_blob(request.user, song_id))
+
 def _comment_error(error: services.CommentError) -> Response:
     return Response({"detail": error.message, "code": error.code}, status=error.http_status)
 

@@ -78,6 +78,15 @@ class SongShareView(APIView):
             return _error(error.message, error.code, status.HTTP_409_CONFLICT)
         except RECIPIENT_ERRORS as error:
             return _recipient_error(error)
+        except services.ShareLimitReached as error:
+            people = "persona" if error.limit == 1 else "personas"
+            response = _error(
+                f"El plan {error.plan_name} permite compartir cada canción con un máximo de {error.limit} {people}.",
+                "share_limit_reached",
+                status.HTTP_403_FORBIDDEN,
+            )
+            response.data["limit"] = error.limit
+            return response
         return Response(ShareSerializer(share).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
     def delete(self, request, song_id, username):
@@ -109,3 +118,10 @@ class SharedBlobView(APIView):
 
     def get(self, request, song_id):
         return serve_encrypted_blob(lambda: services.open_shared_blob(request.user, song_id))
+
+
+class SharedDownloadView(APIView):
+    """GET /api/shared/{id}/download — descarga original que consume la cuota propia."""
+
+    def get(self, request, song_id):
+        return serve_encrypted_blob(lambda: services.open_shared_download_blob(request.user, song_id))

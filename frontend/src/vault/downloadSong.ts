@@ -4,10 +4,10 @@
  * el archivo en claro.
  */
 
-import { downloadSharedEncryptedSong } from '../api/sharing'
-import { downloadEncryptedSong, type Song } from '../api/songs'
+import { downloadSharedEncryptedSong, downloadSharedEncryptedSongOriginal } from '../api/sharing'
+import { downloadEncryptedSong, downloadEncryptedSongOriginal, type Song } from '../api/songs'
 import { getPrivateKey } from '../sharing/privateKey'
-import { downloadCommunityEncryptedSong } from '../api/community'
+import { downloadCommunityEncryptedSong, downloadCommunityEncryptedSongOriginal } from '../api/community'
 import { decryptAudio, decryptPublicAudio, decryptSharedAudio } from '../crypto'
 
 /** "AC/DC: Live?" → "AC-DC- Live-" (caracteres no válidos en nombres de archivo de Windows/macOS/Linux). */
@@ -39,9 +39,26 @@ export async function decryptSongToBlob(song: Song, masterKey: CryptoKey, signal
   return decryptAudio(encrypted, song, masterKey)
 }
 
+/** Variante para una descarga explícita: usa los endpoints `/download`, que consumen el cupo del plan (BR-12). */
+async function decryptOriginalForDownload(song: Song, masterKey: CryptoKey): Promise<Blob> {
+  if (song.sharedBy) {
+    const [encrypted, privateKey] = await Promise.all([
+      downloadSharedEncryptedSongOriginal(song.id),
+      getPrivateKey(masterKey),
+    ])
+    return decryptSharedAudio(encrypted, { fileIv: song.fileIv, sharedFileKey: song.sharedBy.sharedFileKey }, privateKey)
+  }
+  if (song.publicInfo) {
+    const encrypted = await downloadCommunityEncryptedSongOriginal(song.id)
+    return decryptPublicAudio(encrypted, { fileIv: song.fileIv, publicFileKey: song.publicInfo.publicFileKey })
+  }
+  const encrypted = await downloadEncryptedSongOriginal(song.id)
+  return decryptAudio(encrypted, song, masterKey)
+}
+
 /** Descifra y dispara la descarga del archivo original en el navegador. */
 export async function downloadOriginalSong(song: Song, masterKey: CryptoKey): Promise<void> {
-  const mp3 = await decryptSongToBlob(song, masterKey)
+  const mp3 = await decryptOriginalForDownload(song, masterKey)
   const url = URL.createObjectURL(mp3)
   try {
     const link = document.createElement('a')

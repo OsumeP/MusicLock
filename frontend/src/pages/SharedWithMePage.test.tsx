@@ -23,6 +23,7 @@ const beto = { id: 2, email: 'beto@x.com', username: 'beto', hasKeyPair: true } 
 let calls: string[]
 let revoked: boolean
 let createdUrls: Blob[]
+let refreshUser: ReturnType<typeof vi.fn>
 
 async function setup() {
   // Lado de Ana: sube y comparte con la clave pública de Beto.
@@ -54,7 +55,9 @@ async function setup() {
               }],
         })
       }
-      if (url === `/api/shared/${SONG_ID}/blob`) return revoked ? json({ code: 'not_found' }, 404) : new Response(ciphertext)
+      if (url === `/api/shared/${SONG_ID}/blob` || url === `/api/shared/${SONG_ID}/download`) {
+        return revoked ? json({ code: 'not_found' }, 404) : new Response(ciphertext)
+      }
       if (url === '/api/me/keypair') {
         return json({ public_key: betoKeyPair.publicKey, wrapped_private_key: betoKeyPair.wrappedPrivateKey, private_key_iv: betoKeyPair.privateKeyIv })
       }
@@ -62,7 +65,7 @@ async function setup() {
     }),
   )
 
-  const auth = { session: { status: 'ready', user: beto, masterKey: betoMaster } } as AuthContextValue
+  const auth = { session: { status: 'ready', user: beto, masterKey: betoMaster }, refreshUser } as unknown as AuthContextValue
   render(
     <AuthContext.Provider value={auth}>
       <PlayerProvider>
@@ -81,6 +84,7 @@ describe('SharedWithMePage', () => {
     calls = []
     revoked = false
     createdUrls = []
+    refreshUser = vi.fn(async () => {})
     tokenStore.set({ access: 'token' })
     vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
       createdUrls.push(blob as Blob)
@@ -92,6 +96,7 @@ describe('SharedWithMePage', () => {
     })
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -122,6 +127,22 @@ describe('SharedWithMePage', () => {
     expect(calls).toContain('/api/me/keypair')
     expect(calls.some((c) => c.endsWith('/plays'))).toBe(false)
     expect(calls.some((c) => c.startsWith('/api/songs/'))).toBe(false) // nunca usa el Proxy del propietario
+  })
+
+  it('Beto descarga una canción compartida por la ruta que aplica su cuota mensual', async () => {
+    const u = userEvent.setup()
+    const { original } = await setup()
+
+    await u.click(await screen.findByRole('button', { name: 'Descargar Brisa' }))
+
+    // Esperar el resultado del descifrado, no solo el fetch: si la prueba termina
+    // antes, el descifrado pendiente contamina la siguiente.
+    await waitFor(() => expect(createdUrls).toHaveLength(1), { timeout: 10_000 })
+    expect(new Uint8Array(await createdUrls[0].arrayBuffer())).toEqual(original)
+    expect(calls).toContain(`/api/shared/${SONG_ID}/download`)
+    expect(calls).not.toContain(`/api/shared/${SONG_ID}/blob`) // la ruta sin cuota no se usa
+    expect(calls).toContain('/api/me/keypair')
+    await waitFor(() => expect(refreshUser).toHaveBeenCalled()) // recarga la cuota mostrada
   })
 
   it('si Ana revocó, al reproducir se explica que ya no hay acceso', async () => {

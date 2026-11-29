@@ -9,6 +9,7 @@ import { CommentsModal } from '../comments/CommentsModal'
 import { Alert } from '../components/ui'
 import { downloadOriginalSong } from '../vault/downloadSong'
 import { SongTable } from '../vault/SongTable'
+import { downloadLimitMessage } from '../vault/useSongActions'
 import { useSongList } from '../vault/useSongList'
 
 const NO_PENDING: ReadonlySet<string> = new Set()
@@ -33,7 +34,7 @@ const EMPTY_TEXT: Record<CommunityScope, string> = {
 
 /** Comunidad (canciones públicas): "Comunidad" (de otros usuarios), "Siguiendo" y "Mis públicas". */
 export function CommunityPage({ scope }: { scope: CommunityScope }) {
-  const { session } = useAuth()
+  const { session, refreshUser } = useAuth()
   const list = useSongList({ community: scope })
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -46,8 +47,13 @@ export function CommunityPage({ scope }: { scope: CommunityScope }) {
     setNotice(null)
     try {
       await downloadOriginalSong(song, session.masterKey)
-    } catch {
-      setNotice(`No se pudo descargar “${song.title}”.`)
+      void refreshUser().catch(() => undefined) // recarga el contador de descargas del mes
+    } catch (error) {
+      setNotice(
+        error instanceof ApiError && error.code === 'download_limit_reached'
+          ? downloadLimitMessage(session.user.plan)
+          : `No se pudo descargar “${song.title}”.`,
+      )
     } finally {
       setDownloadingId(null)
     }

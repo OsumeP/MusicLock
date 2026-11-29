@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from vault.models import Song, Visibility
-from vault.services import SongNotFound, open_blob
+from vault.services import SongNotFound, open_blob, open_download
 
 from .models import MAX_DEPTH, Comment, Follow
 
@@ -85,6 +85,12 @@ def open_public_blob(song_id):
     """
     song = get_public_song(song_id)
     return song, open_blob(song)
+
+
+def open_public_download_blob(user: User, song_id):
+    """Descarga original de una canción pública: consume el cupo mensual de quien descarga (BR-12)."""
+    song = get_public_song(song_id)
+    return song, open_download(user, song)
 
 # --- Comentarios -----------------------------------------------------------------------
 

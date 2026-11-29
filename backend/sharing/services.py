@@ -11,7 +11,7 @@ from django.db.models import Q, QuerySet
 
 from accounts.models import User
 from vault.models import Song
-from vault.services import SongNotFound, check_fresh_key, get_own_song, open_blob
+from vault.services import SongNotFound, check_fresh_key, get_own_song, open_blob, open_download
 
 from .models import SongShare
 
@@ -26,6 +26,15 @@ class RecipientWithoutKey(Exception):
 
 class CannotShareWithSelf(Exception):
     pass
+
+
+class ShareLimitReached(Exception):
+    """El plan del propietario alcanzó el máximo de destinatarios por canción."""
+
+    def __init__(self, *, limit: int, plan_name: str):
+        super().__init__(f"{plan_name}: {limit} destinatarios por canción")
+        self.limit = limit
+        self.plan_name = plan_name
 
 
 def find_recipient(owner: User, query: str) -> User:
@@ -79,9 +88,18 @@ def share_song(
     Con `file_iv`, rechaza (`StaleKey`) una File Key sacada de material ya rotado:
     el destinatario no podría abrir el blob actual.
     """
+    # El bloqueo de la fila también serializa altas concurrentes de destinatarios,
+    # así dos solicitudes simultáneas no superan el límite del plan.
     song = _lock_own_song(owner, song_id)
     check_fresh_key(song, file_iv)
     recipient = find_recipient(owner, recipient_username)
+
+    existing = SongShare.objects.filter(song=song, recipient=recipient).first()
+    plan = owner.active_plan
+    limit = plan.max_shared_recipients
+    if existing is None and limit is not None and SongShare.objects.filter(song=song).count() >= limit:
+        raise ShareLimitReached(limit=limit, plan_name=plan.name)
+
     return SongShare.objects.update_or_create(
         song=song,
         recipient=recipient,
@@ -133,3 +151,9 @@ def open_shared_blob(user: User, song_id) -> tuple[Song, BinaryIO]:
     """
     song = get_share(user, song_id).song
     return song, open_blob(song)
+
+
+def open_shared_download_blob(user: User, song_id) -> tuple[Song, BinaryIO]:
+    """Abre una descarga original compartida y consume la cuota del destinatario."""
+    song = get_share(user, song_id).song
+    return song, open_download(user, song)

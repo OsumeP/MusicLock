@@ -65,6 +65,11 @@ export function downloadCommunityEncryptedSong(id: string, signal?: AbortSignal)
   return apiBlob(`/community/songs/${encodeURIComponent(id)}/blob`, { signal })
 }
 
+/** Descarga original de una canción pública; cuenta para la cuota mensual de quien descarga. */
+export function downloadCommunityEncryptedSongOriginal(id: string, signal?: AbortSignal): Promise<Blob> {
+  return apiBlob(`/community/songs/${encodeURIComponent(id)}/download`, { signal })
+}
+
 /** PUT / DELETE /api/community/users/{username}/follow — seguir o dejar de seguir (idempotente). Devuelve el estado final. */
 export async function setFollowing(username: string, follow: boolean): Promise<boolean> {
   const dto = await apiRequest<{ username: string; is_following: boolean }>(
