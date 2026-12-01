@@ -2,9 +2,9 @@
 Límites de peticiones reutilizables.
 
 `ScopedRateThrottle` (el limitador por defecto, ver `REST_FRAMEWORK` en settings)
-limita TODOS los métodos de una vista que declara `throttle_scope`. Para acciones
-sociales (comentar, seguir) solo interesa frenar las escrituras: leer no debe
-gastar el cupo.
+limita todos los métodos de una vista que declara `throttle_scope`. Este mixin lo
+restringe a métodos de escritura: consultar recursos no debe gastar el cupo de
+operaciones que modifican datos o consumen recursos del servidor.
 """
 
 from rest_framework.permissions import SAFE_METHODS
@@ -12,8 +12,8 @@ from rest_framework.permissions import SAFE_METHODS
 
 class WriteThrottleMixin:
     """
-    Aplica el `throttle_scope` de la vista solo a POST/PUT/PATCH/DELETE. Con sesión,
-    `ScopedRateThrottle` cuenta por usuario; sin ella, por IP.
+    Aplica el `throttle_scope` de la vista solo a POST/PUT/PATCH/DELETE. En las
+    vistas autenticadas de MusicLock, `ScopedRateThrottle` cuenta por usuario.
     """
 
     def get_throttles(self):

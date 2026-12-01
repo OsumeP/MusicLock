@@ -154,14 +154,21 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     # Límite de peticiones para los endpoints sin sesión (prelogin, registro,
     # login, refresh): frena ataques de fuerza bruta. Un login usa 2 peticiones.
-    # `comments` y `follow` limitan solo las escrituras de Comunidad, por usuario
-    # (`core.throttling.WriteThrottleMixin`): frenan el spam y la enumeración de
-    # usuarios por el endpoint de seguir (mismo criterio que `lookup`, I90).
+    # Los scopes de escritura se aplican mediante `WriteThrottleMixin`: los GET
+    # no consumen cupo. Los límites se cuentan por usuario autenticado.
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
     "DEFAULT_THROTTLE_RATES": {
         "auth": os.environ.get("AUTH_THROTTLE_RATE", "30/min"),
         "comments": os.environ.get("COMMENTS_THROTTLE_RATE", "20/min"),
         "follow": os.environ.get("FOLLOW_THROTTLE_RATE", "30/min"),
+        "vault_writes": os.environ.get("VAULT_WRITE_THROTTLE_RATE", "60/min"),
+        "vault_uploads": os.environ.get("VAULT_UPLOAD_THROTTLE_RATE", "30/hour"),
+        "publishing": os.environ.get("PUBLISH_THROTTLE_RATE", "30/hour"),
+        "playback": os.environ.get("PLAYBACK_THROTTLE_RATE", "120/min"),
+        "sharing_writes": os.environ.get("SHARING_WRITE_THROTTLE_RATE", "30/min"),
+        "playlist_writes": os.environ.get("PLAYLIST_WRITE_THROTTLE_RATE", "60/min"),
+        "account_keys": os.environ.get("ACCOUNT_KEY_THROTTLE_RATE", "5/min"),
+        "copyright_checks": os.environ.get("COPYRIGHT_CHECK_THROTTLE_RATE", "10/hour"),
     },
 }
 
@@ -194,3 +201,12 @@ MINIO_ENDPOINT_URL = os.environ.get("MINIO_ENDPOINT_URL", "http://minio:9000")
 MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "")
 MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "")
 MINIO_BUCKET = os.environ.get("MINIO_BUCKET", "musiclock-blobs")
+
+
+# --- Revisión de derechos de autor (ACRCloud) ----------------------------------
+# Vacíos por defecto: la publicación falla de forma cerrada hasta configurar
+# las credenciales del proyecto ACRCloud en el entorno.
+ACRCLOUD_HOST = os.environ.get("ACRCLOUD_HOST", "").strip()
+ACRCLOUD_ACCESS_KEY = os.environ.get("ACRCLOUD_ACCESS_KEY", "").strip()
+ACRCLOUD_ACCESS_SECRET = os.environ.get("ACRCLOUD_ACCESS_SECRET", "").strip()
+ACRCLOUD_TIMEOUT_SECONDS = os.environ.get("ACRCLOUD_TIMEOUT_SECONDS", "8")

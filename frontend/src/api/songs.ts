@@ -171,9 +171,32 @@ export async function uploadEncryptedSong(
   form.append('wrapped_key_iv', encrypted.wrappedKeyIv)
   return toSong(await apiUpload<SongDto>('/songs', form, options))
 }
+export interface CopyrightMatch {
+  title: string
+  artist: string
+  album: string
+  score: number | null
+}
+
+export interface CopyrightCheckResult {
+  status: 'match' | 'no_match'
+  match: CopyrightMatch | null
+}
+
 /**
- * PUT /api/songs/{id}/publish — hace pública la canción. `fileKey` es la File Key en
- * claro (base64) y `fileIv` el de la canción de la que salió (409 `stale_key` si ya rotó).
+ * POST /api/songs/{id}/copyright-check — envía una muestra MP3 temporal (ya
+ * descifrada en el navegador) y el IV de la versión comprobada.
+ */
+export function checkSongCopyright(id: string, sample: Blob, fileIv: string): Promise<CopyrightCheckResult> {
+  const form = new FormData()
+  form.append('sample', sample, 'sample.mp3')
+  form.append('file_iv', fileIv)
+  return apiUpload<CopyrightCheckResult>(`/songs/${encodeURIComponent(id)}/copyright-check`, form)
+}
+
+/**
+ * PUT /api/songs/{id}/publish — publica solo después de que el backend registró
+ * una revisión ACRCloud sin coincidencias para esta misma versión (`fileIv`).
  */
 export async function publishSong(id: string, fileKey: string, fileIv: string): Promise<Song> {
   return toSong(

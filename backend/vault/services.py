@@ -25,9 +25,11 @@ from .models import (
     OriginalDownload,
     Song,
     Visibility,
+    CopyrightReviewStatus,
     build_storage_key,
     rotated_storage_key,
 )
+from . import acrcloud
 from .signals import schedule_blob_deletion
 from .storage import get_blob_storage
 
@@ -365,6 +367,82 @@ def check_fresh_key(song: Song, file_iv: str | None) -> None:
         raise StaleKey
 
 
+class SongAlreadyPublic(Exception):
+    code = "song_already_public"
+    message = "La canción ya está publicada."
+
+
+class CopyrightCheckRequired(Exception):
+    code = "copyright_check_required"
+    message = "Debes verificar la canción con ACRCloud antes de publicarla."
+
+
+@dataclass(frozen=True)
+class CopyrightDecision:
+    status: str
+    match: acrcloud.ACRCloudMatch | None = None
+
+
+def check_song_copyright(user: User, song_id, file_iv: str, sample_file) -> CopyrightDecision:
+    """Revisa una muestra temporal y liga el resultado al IV de la versión actual."""
+    song = Song.objects.filter(owner=user, uuid=song_id).first()
+    if song is None:
+        raise SongNotFound
+    if song.visibility != Visibility.PRIVATE:
+        raise SongAlreadyPublic
+    check_fresh_key(song, file_iv)
+
+    # Una canción no cambia de bytes sin rotar su IV. Reutilizar una revisión válida
+    # evita llamadas repetidas/costos a ACRCloud para la misma versión.
+    if song.copyright_checked_file_iv == song.file_iv:
+        if song.copyright_review_status == CopyrightReviewStatus.NO_MATCH:
+            return CopyrightDecision(CopyrightReviewStatus.NO_MATCH)
+        if song.copyright_review_status == CopyrightReviewStatus.MATCH:
+            return CopyrightDecision(
+                CopyrightReviewStatus.MATCH,
+                acrcloud.ACRCloudMatch(
+                    title=song.copyright_match_title,
+                    artist=song.copyright_match_artist,
+                    album="",
+                    score=None,
+                ),
+            )
+
+    sample_file.seek(0)
+    sample = sample_file.read(acrcloud.MAX_SAMPLE_BYTES + 1)
+    if len(sample) > acrcloud.MAX_SAMPLE_BYTES:
+        raise acrcloud.InvalidSample("La muestra supera el límite de 2 MB.")
+    match = acrcloud.identify_audio(sample)
+
+    # No mantenemos una transacción abierta durante la llamada externa. Al volver,
+    # bloqueamos la fila y verificamos que el audio no haya cambiado mientras se
+    # consultaba ACRCloud.
+    with transaction.atomic():
+        locked = Song.objects.select_for_update().filter(owner=user, uuid=song_id).first()
+        if locked is None:
+            raise SongNotFound
+        if locked.visibility != Visibility.PRIVATE:
+            raise SongAlreadyPublic
+        check_fresh_key(locked, file_iv)
+        locked.copyright_checked_file_iv = locked.file_iv
+        locked.copyright_checked_at = timezone.now()
+        if match is None:
+            locked.copyright_review_status = CopyrightReviewStatus.NO_MATCH
+            locked.copyright_match_title = ""
+            locked.copyright_match_artist = ""
+            decision = CopyrightDecision(CopyrightReviewStatus.NO_MATCH)
+        else:
+            locked.copyright_review_status = CopyrightReviewStatus.MATCH
+            locked.copyright_match_title = match.title
+            locked.copyright_match_artist = match.artist
+            decision = CopyrightDecision(CopyrightReviewStatus.MATCH, match)
+        locked.save(update_fields=[
+            "copyright_review_status", "copyright_checked_file_iv", "copyright_checked_at",
+            "copyright_match_title", "copyright_match_artist",
+        ])
+    return decision
+
+
 def publish_song(user: User, song_id, public_file_key: str, file_iv: str | None = None) -> Song:
     """
     Hace pública una canción propia. El navegador del dueño desenvuelve la File Key
@@ -382,6 +460,11 @@ def publish_song(user: User, song_id, public_file_key: str, file_iv: str | None 
             raise SongNotFound
         if song.visibility != Visibility.PUBLIC:
             check_fresh_key(song, file_iv)
+            if (
+                song.copyright_review_status != CopyrightReviewStatus.NO_MATCH
+                or song.copyright_checked_file_iv != song.file_iv
+            ):
+                raise CopyrightCheckRequired
             song.visibility = Visibility.PUBLIC
             song.public_file_key = public_file_key
             song.published_at = timezone.now()
@@ -467,10 +550,17 @@ def unpublish_song(
             song.visibility = Visibility.PRIVATE
             song.public_file_key = ""
             song.published_at = None
+            song.copyright_review_status = CopyrightReviewStatus.UNCHECKED
+            song.copyright_checked_file_iv = ""
+            song.copyright_checked_at = None
+            song.copyright_match_title = ""
+            song.copyright_match_artist = ""
             song.save(
                 update_fields=[
                     "storage_key", "file_iv", "wrapped_file_key", "wrapped_key_iv",
                     "visibility", "public_file_key", "published_at",
+                    "copyright_review_status", "copyright_checked_file_iv", "copyright_checked_at",
+                    "copyright_match_title", "copyright_match_artist",
                 ]
             )
             for share in shares:

@@ -1,15 +1,18 @@
 import { useId, useState } from 'react'
 
 import { ApiError } from '../api/client'
-import type { Song } from '../api/songs'
+import type { CopyrightMatch, Song } from '../api/songs'
 import { useAuth } from '../auth/session'
 import { Modal } from '../components/Modal'
 import { Alert } from '../components/ui'
 import { DecryptionError } from '../crypto'
-import { publishOwnSong, unpublishOwnSong, type UnpublishStep } from './publishing'
+import { CopyrightMatchError, publishOwnSong, unpublishOwnSong, type PublishStep, type UnpublishStep } from './publishing'
 
-const STEP_TEXT: Record<UnpublishStep, string> = {
+const STEP_TEXT: Record<PublishStep | UnpublishStep, string> = {
   downloading: 'Descargando la canción cifrada…',
+  decrypting: 'Descifrando localmente para preparar la muestra…',
+  checking: 'Verificando una muestra con ACRCloud…',
+  publishing: 'Publicando la canción…',
   encrypting: 'Cifrando de nuevo con una llave nueva…',
   uploading: 'Subiendo…',
 }
@@ -20,6 +23,9 @@ function errorMessage(error: unknown, isPublic: boolean): string {
   }
   if (error instanceof ApiError) {
     if (error.code === 'shares_changed') return 'Los accesos de la canción cambiaron mientras se despublicaba. Inténtalo de nuevo.'
+    if (error.code === 'acrcloud_not_configured') return 'ACRCloud no está configurado. La publicación permanece bloqueada hasta configurar sus credenciales.'
+    if (error.code === 'copyright_check_unavailable') return 'ACRCloud no está disponible. La publicación permanece bloqueada; inténtalo de nuevo más tarde.'
+    if (error.code === 'copyright_check_required') return 'La canción debe superar la verificación de ACRCloud antes de publicarse.'
     return error.message
   }
   if (error instanceof TypeError) return 'Sin conexión con el servidor.'
@@ -45,8 +51,9 @@ export function PublishSongModal({
   const { session } = useAuth()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [step, setStep] = useState<UnpublishStep | null>(null)
+  const [step, setStep] = useState<PublishStep | UnpublishStep | null>(null)
   const [progress, setProgress] = useState<number | null>(null)
+  const [copyrightMatch, setCopyrightMatch] = useState<CopyrightMatch | null>(null)
   const isPublic = song.visibility === 'public'
 
   if (session.status !== 'ready') return null
@@ -55,6 +62,7 @@ export function PublishSongModal({
   async function confirm() {
     setBusy(true)
     setError(null)
+    setCopyrightMatch(null)
     try {
       const saved = isPublic
         ? await unpublishOwnSong(song, masterKey, {
@@ -64,11 +72,21 @@ export function PublishSongModal({
             },
             onProgress: setProgress,
           })
-        : await publishOwnSong(song, masterKey)
+        : await publishOwnSong(song, masterKey, {
+            onStep: (current) => {
+              setStep(current)
+              setProgress(null)
+            },
+          })
       onChanged(saved)
       onClose()
     } catch (err) {
-      setError(errorMessage(err, isPublic))
+      if (err instanceof CopyrightMatchError) {
+        setCopyrightMatch(err.match)
+        setError(null)
+      } else {
+        setError(errorMessage(err, isPublic))
+      }
       setStep(null)
       setProgress(null)
       setBusy(false)
@@ -94,11 +112,18 @@ export function PublishSongModal({
             conservan. Lo que alguien ya haya descargado no se puede recuperar.
           </Alert>
         ) : (
-          <Alert tone="warning">
-            Al publicar, cualquier usuario de MusicLock podrá escuchar y descargar esta canción. Dejará de ser secreta: para
-            que otros puedan abrirla, el servidor guardará su llave. Puedes despublicarla cuando quieras, pero no podemos
-            recuperar lo que ya se haya descargado.
-          </Alert>
+          <>
+            <Alert tone="warning">
+              Al publicar, cualquier usuario de MusicLock podrá escuchar y descargar esta canción. Dejará de ser secreta: para
+              que otros puedan abrirla, el servidor guardará su llave. Puedes despublicarla cuando quieras, pero no podemos
+              recuperar lo que ya se haya descargado.
+            </Alert>
+            <Alert tone="info">
+              Antes de publicar, tu navegador descifrará el audio localmente y enviará solo una muestra inicial de hasta
+              aproximadamente 12 segundos a MusicLock para que ACRCloud la identifique. Las canciones privadas no se revisan
+              automáticamente, el archivo completo no se envía y la muestra no se almacena en MusicLock.
+            </Alert>
+          </>
         )}
 
         {step && (
@@ -110,6 +135,21 @@ export function PublishSongModal({
         )}
 
         {error && <Alert tone="error">{error}</Alert>}
+        {copyrightMatch && (
+          <Alert tone="error">
+            <span className="font-semibold">Publicación bloqueada: ACRCloud encontró una coincidencia.</span>
+            <span className="mt-1 block">
+              {copyrightMatch.title || 'Título no disponible'}
+              {copyrightMatch.artist ? ` — ${copyrightMatch.artist}` : ''}
+              {copyrightMatch.album ? ` · ${copyrightMatch.album}` : ''}
+              {copyrightMatch.score !== null ? ` · Coincidencia ${copyrightMatch.score}%` : ''}
+            </span>
+            <span className="mt-1 block">
+              La identificación no determina si tienes una licencia o autorización; esta versión bloquea las coincidencias
+              de forma preventiva.
+            </span>
+          </Alert>
+        )}
 
         <div className="flex justify-end gap-2">
           <button

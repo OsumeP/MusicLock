@@ -3,6 +3,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.throttling import WriteThrottleMixin
 from vault.services import SongNotFound
 
 from . import services
@@ -22,12 +23,14 @@ def _detail(request, playlist) -> Response:
     return Response(PlaylistDetailSerializer(playlist, context={"songs": songs}).data)
 
 
-class PlaylistListCreateView(APIView):
+class PlaylistListCreateView(WriteThrottleMixin, APIView):
     """
     GET  /api/playlists[?song={id}] — playlists propias, la modificada más recientemente
          primero. Con `song`, cada una indica si contiene esa canción (`contains_song`).
     POST /api/playlists — crear (`name`, `description` opcional).
     """
+
+    throttle_scope = "playlist_writes"
 
     def get(self, request):
         song = request.query_params.get("song")
@@ -46,13 +49,15 @@ class PlaylistListCreateView(APIView):
         return Response(PlaylistSerializer(playlist).data, status=status.HTTP_201_CREATED)
 
 
-class PlaylistDetailView(APIView):
+class PlaylistDetailView(WriteThrottleMixin, APIView):
     """
     GET    /api/playlists/{id} — playlist con sus canciones en orden.
     PATCH  /api/playlists/{id} — renombrar / cambiar descripción.
     DELETE /api/playlists/{id} — borrar la playlist (las canciones no se tocan).
     Playlists ajenas: 404.
     """
+
+    throttle_scope = "playlist_writes"
 
     def get(self, request, playlist_id):
         try:
@@ -78,12 +83,14 @@ class PlaylistDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class PlaylistSongView(APIView):
+class PlaylistSongView(WriteThrottleMixin, APIView):
     """
     PUT    /api/playlists/{id}/songs/{song_id} — añadir al final (201; 200 si ya estaba).
     DELETE /api/playlists/{id}/songs/{song_id} — quitar (idempotente, 204).
     PATCH  /api/playlists/{id}/songs/{song_id} — mover a `position` (0 = primera); responde el detalle.
     """
+
+    throttle_scope = "playlist_writes"
 
     def put(self, request, playlist_id, song_id):
         try:
