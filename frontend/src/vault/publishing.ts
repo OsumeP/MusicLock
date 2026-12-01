@@ -1,12 +1,60 @@
 import { ApiError } from '../api/client'
 import { listShares } from '../api/sharing'
-import { downloadEncryptedSong, publishSong, unpublishSong, type Song } from '../api/songs'
-import { exportFileKeyForPublishing, rotateFileKey } from '../crypto'
+import { checkSongCopyright, downloadEncryptedSong, publishSong, unpublishSong, type CopyrightMatch, type Song } from '../api/songs'
+import { decryptAudio, exportFileKeyForPublishing, rotateFileKey } from '../crypto'
 
-/** Publica una canción propia: exporta su File Key con la Master Key y la envía al servidor. */
-export async function publishOwnSong(song: Song, masterKey: CryptoKey): Promise<Song> {
+export type PublishStep = 'downloading' | 'decrypting' | 'checking' | 'publishing'
+
+const COPYRIGHT_SAMPLE_SECONDS = 12
+const COPYRIGHT_SAMPLE_MAX_BYTES = 2_000_000
+
+export class CopyrightMatchError extends Error {
+  readonly match: CopyrightMatch
+
+  constructor(match: CopyrightMatch) {
+    super('ACRCloud identificó una posible coincidencia en el catálogo musical.')
+    this.name = 'CopyrightMatchError'
+    this.match = match
+  }
+}
+
+/**
+ * Extrae el prefijo aproximado de 12 segundos de un MP3 descifrado, respetando
+ * el máximo de 2 MB. ACRCloud identifica el audio desde el inicio de la muestra.
+ */
+export function createCopyrightSample(audio: Blob, durationSeconds: number): Blob {
+  const duration = Math.max(1, durationSeconds)
+  const ratio = Math.min(1, COPYRIGHT_SAMPLE_SECONDS / duration)
+  const estimatedBytes = Math.ceil(audio.size * ratio)
+  const sampleBytes = Math.max(1, Math.min(audio.size, estimatedBytes, COPYRIGHT_SAMPLE_MAX_BYTES))
+  return audio.slice(0, sampleBytes, 'audio/mpeg')
+}
+
+/**
+ * Publica una canción propia. Solo al iniciar esta acción se descifra el audio en
+ * el navegador y se envía una muestra breve para revisión. La muestra completa
+ * nunca se sube ni se almacena en MusicLock.
+ */
+export async function publishOwnSong(
+  song: Song,
+  masterKey: CryptoKey,
+  { onStep }: { onStep?: (step: PublishStep) => void } = {},
+): Promise<Song> {
   if (song.sharedBy || song.publicInfo) throw new Error('Solo se pueden publicar canciones propias.')
-  return publishSong(song.id, await exportFileKeyForPublishing(song, masterKey), song.fileIv)
+
+  onStep?.('downloading')
+  const ciphertext = await downloadEncryptedSong(song.id)
+  onStep?.('decrypting')
+  const plaintext = await decryptAudio(ciphertext, song, masterKey, 'audio/mpeg')
+  const sample = createCopyrightSample(plaintext, song.duration)
+
+  onStep?.('checking')
+  const review = await checkSongCopyright(song.id, sample, song.fileIv)
+  if (review.status === 'match' && review.match) throw new CopyrightMatchError(review.match)
+
+  onStep?.('publishing')
+  const fileKey = await exportFileKeyForPublishing(song, masterKey)
+  return publishSong(song.id, fileKey, song.fileIv)
 }
 
 /** Paso en curso al despublicar (para mostrar el progreso). */

@@ -32,6 +32,12 @@ class Visibility(models.TextChoices):
     PRIVATE = "private", "Privada"
     PUBLIC = "public", "Pública"
 
+
+class CopyrightReviewStatus(models.TextChoices):
+    UNCHECKED = "unchecked", "Sin verificar"
+    NO_MATCH = "no_match", "Sin coincidencias"
+    MATCH = "match", "Coincidencia"
+
 class Song(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="songs")
@@ -58,8 +64,17 @@ class Song(models.Model):
     # pueda descifrar. Vacía mientras la canción es privada.
     public_file_key = models.CharField(max_length=64, blank=True, default="", editable=False)
     
-    # Reservados para el backlog (contenido público + ACRCloud). BR-19: privado por defecto.
+    # Revisión ACRCloud: solo se ejecuta cuando el propietario inicia la publicación.
+    # La aprobación queda ligada al file_iv para invalidarse al rotar el cifrado.
     copyright = models.CharField(max_length=255, blank=True)
+    copyright_review_status = models.CharField(
+        max_length=12, choices=CopyrightReviewStatus.choices,
+        default=CopyrightReviewStatus.UNCHECKED,
+    )
+    copyright_checked_file_iv = models.CharField(max_length=32, blank=True, default="")
+    copyright_checked_at = models.DateTimeField(null=True, blank=True)
+    copyright_match_title = models.CharField(max_length=150, blank=True, default="")
+    copyright_match_artist = models.CharField(max_length=150, blank=True, default="")
 
     creation_date = models.DateTimeField(auto_now_add=True)
 

@@ -21,7 +21,7 @@ from accounts.tests.test_keypair import fake_public_key
 from accounts.models import User
 from sharing.models import SongShare
 from sharing.tests.test_sharing_api import make_user
-from vault.models import Song, Visibility
+from vault.models import CopyrightReviewStatus, Song, Visibility
 from vault.storage import get_blob_storage
 from vault.tests.helpers import TempLocalStorageMixin
 
@@ -48,6 +48,8 @@ class UnpublishApiTests(TempLocalStorageMixin, APITestCase):
             owner=self.ana, title="Starlight", duration=10, size=SIZE,
             file_iv=b64(12), wrapped_file_key=b64(48), wrapped_key_iv=b64(12),
             visibility=Visibility.PUBLIC, public_file_key=b64(32), published_at=timezone.now(),
+            copyright_review_status=CopyrightReviewStatus.NO_MATCH,
+            copyright_checked_file_iv=b64(12), copyright_checked_at=timezone.now(),
         )
         self.storage.put(self.song.storage_key, io.BytesIO(self.old_blob), SIZE)
         self.client.force_authenticate(self.ana)
@@ -92,6 +94,11 @@ class UnpublishApiTests(TempLocalStorageMixin, APITestCase):
         self.assertEqual(self.song.visibility, Visibility.PRIVATE)
         self.assertEqual(self.song.public_file_key, "")
         self.assertIsNone(self.song.published_at)
+        self.assertEqual(self.song.copyright_review_status, CopyrightReviewStatus.UNCHECKED)
+        self.assertEqual(self.song.copyright_checked_file_iv, "")
+        self.assertIsNone(self.song.copyright_checked_at)
+        self.assertEqual(self.song.copyright_match_title, "")
+        self.assertEqual(self.song.copyright_match_artist, "")
         self.assertNotEqual(self.song.storage_key, old_key)
         self.assertEqual(self.read_blob(self.song.storage_key), self.new_blob)
 
@@ -134,6 +141,17 @@ class UnpublishApiTests(TempLocalStorageMixin, APITestCase):
     def test_can_publish_again_after_rotating(self):
         self.unpublish()
         self.song.refresh_from_db()
+
+        with mock.patch("vault.acrcloud.identify_audio", return_value=None):
+            review = self.client.post(
+                reverse("song-copyright-check", args=[self.song.uuid]),
+                {
+                    "file_iv": self.song.file_iv,
+                    "sample": SimpleUploadedFile("sample.mp3", b"ID3 sample", content_type="audio/mpeg"),
+                },
+                format="multipart",
+            )
+        self.assertEqual(review.status_code, 200)
 
         response = self.client.put(
             reverse("song-publish", args=[self.song.uuid]),
@@ -295,7 +313,10 @@ class StaleKeyTests(TempLocalStorageMixin, APITestCase):
         self.song = Song.objects.create(
             owner=self.ana, title="Starlight", duration=10, size=SIZE,
             file_iv=b64(12), wrapped_file_key=b64(48), wrapped_key_iv=b64(12),
+            copyright_review_status=CopyrightReviewStatus.NO_MATCH,
         )
+        self.song.copyright_checked_file_iv = self.song.file_iv
+        self.song.save(update_fields=["copyright_checked_file_iv"])
         self.client.force_authenticate(self.ana)
 
     def publish(self, file_iv):

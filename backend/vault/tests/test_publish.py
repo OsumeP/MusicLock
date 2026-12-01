@@ -6,7 +6,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from accounts.models import User
-from vault.models import Song, Visibility
+from vault.models import CopyrightReviewStatus, Song, Visibility
 from vault.serializers import SongUploadSerializer
 from vault.tests.helpers import TempLocalStorageMixin
 
@@ -26,14 +26,23 @@ class PublishApiTests(TempLocalStorageMixin, APITestCase):
     def make_song(self, owner=None, title="Starlight"):
         return Song.objects.create(
             owner=owner or self.ana, title=title, duration=10, size=1000,
-            file_iv="aXY=", wrapped_file_key="a2V5", wrapped_key_iv="aXY=",
+            file_iv=base64.b64encode(os.urandom(12)).decode(),
+            wrapped_file_key="a2V5", wrapped_key_iv="aXY=",
         )
 
     def url(self, song=None):
         return reverse("song-publish", args=[(song or self.song).uuid])
 
     def publish(self, key=None, song=None):
-        return self.client.put(self.url(song), {"file_key": key or new_key()}, format="json")
+        target = song or self.song
+        target.copyright_review_status = CopyrightReviewStatus.NO_MATCH
+        target.copyright_checked_file_iv = target.file_iv
+        target.save(update_fields=["copyright_review_status", "copyright_checked_file_iv"])
+        return self.client.put(
+            self.url(target),
+            {"file_key": key or new_key(), "file_iv": target.file_iv},
+            format="json",
+        )
 
     # --- Estado inicial (BR-19) ---
 
@@ -84,14 +93,40 @@ class PublishApiTests(TempLocalStorageMixin, APITestCase):
         invalid = ["no-es-base64!!", base64.b64encode(b"corta").decode(), base64.b64encode(os.urandom(48)).decode(), ""]
         for bad in invalid:
             with self.subTest(key=bad):
-                response = self.client.put(self.url(), {"file_key": bad}, format="json")
+                response = self.client.put(self.url(), {"file_key": bad, "file_iv": self.song.file_iv}, format="json")
                 self.assertEqual(response.status_code, 400)
         self.song.refresh_from_db()
         self.assertEqual(self.song.visibility, Visibility.PRIVATE)
         self.assertEqual(self.song.public_file_key, "")
 
     def test_missing_key_is_rejected(self):
-        self.assertEqual(self.client.put(self.url(), {}, format="json").status_code, 400)
+        self.assertEqual(
+            self.client.put(self.url(), {"file_iv": self.song.file_iv}, format="json").status_code,
+            400,
+        )
+
+    def test_publication_requires_a_clear_copyright_check_for_the_current_audio(self):
+        response = self.client.put(
+            self.url(),
+            {"file_key": new_key(), "file_iv": self.song.file_iv},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "copyright_check_required")
+        self.song.refresh_from_db()
+        self.assertEqual(self.song.visibility, Visibility.PRIVATE)
+
+    def test_publication_rejects_a_check_from_another_file_version(self):
+        self.song.copyright_review_status = CopyrightReviewStatus.NO_MATCH
+        self.song.copyright_checked_file_iv = base64.b64encode(os.urandom(12)).decode()
+        self.song.save(update_fields=["copyright_review_status", "copyright_checked_file_iv"])
+        response = self.client.put(
+            self.url(),
+            {"file_key": new_key(), "file_iv": self.song.file_iv},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "copyright_check_required")
 
     # Despublicar (con rotación de la File Key): ver test_unpublish.py.
 
@@ -114,7 +149,10 @@ class PublishApiTests(TempLocalStorageMixin, APITestCase):
         song = self.make_song()
         url = self.url(song)
         song.delete()
-        self.assertEqual(self.client.put(url, {"file_key": new_key()}, format="json").status_code, 404)
+        self.assertEqual(
+            self.client.put(url, {"file_key": new_key(), "file_iv": song.file_iv}, format="json").status_code,
+            404,
+        )
 
     # --- Interacción con el resto de la API ---
 

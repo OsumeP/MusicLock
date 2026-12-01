@@ -18,7 +18,7 @@ import {
   type KeyPairRegistration,
 } from '../crypto'
 import { generateMasterKey } from '../crypto/keys'
-import { publishOwnSong, unpublishOwnSong, type UnpublishStep } from './publishing'
+import { createCopyrightSample, CopyrightMatchError, publishOwnSong, unpublishOwnSong, type PublishStep, type UnpublishStep } from './publishing'
 
 const SONG_ID = '00000000-0000-4000-8000-000000000001'
 
@@ -29,6 +29,8 @@ let uploadResponses: { status: number; body: unknown }[]
 let sharesResponses: { recipient: string; recipient_public_key: string; role: string; created_at: string }[][]
 let sharesCalls: number
 let fetchCalls: { url: string; init?: RequestInit }[]
+let copyrightUploads: FormData[]
+let copyrightResponse: { status: number; body: unknown }
 
 class FakeXHR {
   status = 0
@@ -37,14 +39,19 @@ class FakeXHR {
   onload: (() => void) | null = null
   onerror: (() => void) | null = null
   onabort: (() => void) | null = null
-  open() {}
+  url = ''
+  open(_method: string, url: string) { this.url = url }
   setRequestHeader() {}
   abort() {
     this.onabort?.()
   }
   send(form: FormData) {
-    uploads.push(form)
-    const response = uploadResponses[Math.min(uploads.length - 1, uploadResponses.length - 1)]
+    const isCopyrightCheck = this.url.endsWith('/copyright-check')
+    if (isCopyrightCheck) copyrightUploads.push(form)
+    else uploads.push(form)
+    const response = isCopyrightCheck
+      ? copyrightResponse
+      : uploadResponses[Math.min(uploads.length - 1, uploadResponses.length - 1)]
     queueMicrotask(() => {
       this.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 })
       this.status = response.status
@@ -113,6 +120,8 @@ describe('unpublishOwnSong', () => {
     sharesResponses = [[]]
     sharesCalls = 0
     fetchCalls = []
+    copyrightUploads = []
+    copyrightResponse = { status: 200, body: { status: 'no_match', match: null } }
     tokenStore.set({ access: 'token' })
     vi.stubGlobal('XMLHttpRequest', FakeXHR)
   })
@@ -235,18 +244,69 @@ describe('unpublishOwnSong', () => {
 })
 
 describe('publishOwnSong', () => {
+  beforeEach(() => {
+    uploads = []
+    uploadResponses = []
+    sharesResponses = [[]]
+    sharesCalls = 0
+    fetchCalls = []
+    copyrightUploads = []
+    copyrightResponse = { status: 200, body: { status: 'no_match', match: null } }
+    tokenStore.set({ access: 'token' })
+    vi.stubGlobal('XMLHttpRequest', FakeXHR)
+  })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('envía la File Key junto con el IV del material del que salió', async () => {
-    tokenStore.set({ access: 'token' })
-    fetchCalls = []
-    const { masterKey, encrypted, publicFileKey } = await setup()
+  it('descifra en el navegador, envía solo la muestra y publica la File Key tras una revisión sin coincidencias', async () => {
+    const { masterKey, encrypted, publicFileKey, audio } = await setup()
     const song = songFrom(encrypted, 'private')
+    const steps: PublishStep[] = []
 
-    await publishOwnSong(song, masterKey)
+    await publishOwnSong(song, masterKey, { onStep: (step) => steps.push(step) })
+
+    expect(steps).toEqual(['downloading', 'decrypting', 'checking', 'publishing'])
+    expect(copyrightUploads).toHaveLength(1)
+    const reviewForm = copyrightUploads[0]
+    expect(reviewForm.get('file_iv')).toBe(encrypted.fileIv)
+    const sample = reviewForm.get('sample') as File
+    expect(sample.size).toBe(audio.length)
+    expect(new Uint8Array(await sample.arrayBuffer())).toEqual(audio)
 
     const call = fetchCalls.find((c) => c.url === `/api/songs/${SONG_ID}/publish`)!
     expect(call.init?.method).toBe('PUT')
     expect(JSON.parse(call.init?.body as string)).toEqual({ file_key: publicFileKey, file_iv: encrypted.fileIv })
+  })
+
+  it('bloquea la publicación cuando ACRCloud devuelve una coincidencia', async () => {
+    const { masterKey, encrypted } = await setup()
+    const song = songFrom(encrypted, 'private')
+    copyrightResponse = {
+      status: 200,
+      body: { status: 'match', match: { title: 'Known Track', artist: 'Known Artist', album: 'Album', score: 97 } },
+    }
+
+    await expect(publishOwnSong(song, masterKey)).rejects.toBeInstanceOf(CopyrightMatchError)
+    expect(fetchCalls.some((call) => call.url === `/api/songs/${SONG_ID}/publish`)).toBe(false)
+  })
+
+  it('no publica si el servicio de verificación no está disponible', async () => {
+    const { masterKey, encrypted } = await setup()
+    const song = songFrom(encrypted, 'private')
+    copyrightResponse = {
+      status: 503,
+      body: { detail: 'No fue posible verificar la canción.', code: 'copyright_check_unavailable' },
+    }
+
+    await expect(publishOwnSong(song, masterKey)).rejects.toMatchObject({ code: 'copyright_check_unavailable' })
+    expect(fetchCalls.some((call) => call.url === `/api/songs/${SONG_ID}/publish`)).toBe(false)
+  })
+
+  it('recorta la muestra a un prefijo proporcional de hasta 12 segundos y 2 MB', () => {
+    const sixtySeconds = new Blob([new Uint8Array(6_000_000)], { type: 'audio/mpeg' })
+    const sample = createCopyrightSample(sixtySeconds, 60)
+    expect(sample.size).toBe(1_200_000)
+
+    const veryLarge = new Blob([new Uint8Array(8_000_000)], { type: 'audio/mpeg' })
+    expect(createCopyrightSample(veryLarge, 60).size).toBe(2_000_000)
   })
 })

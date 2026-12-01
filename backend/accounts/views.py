@@ -9,6 +9,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from core.throttling import WriteThrottleMixin
+
 from . import services
 from .serializers import (
     ChangePasswordSerializer,
@@ -161,13 +163,16 @@ class ChangePasswordView(PasswordCheckView):
 # --- Par de claves para compartir (día 16) -------------------------------------------
 
 
-class KeyPairView(APIView):
+class KeyPairView(WriteThrottleMixin, APIView):
     """
     GET → par propio (404 `no_keypair` si aún no existe). La privada va envuelta con
     la Master Key: no sirve sin la contraseña, así que basta con la sesión.
     PUT → guarda el par generado en el navegador (201); si ya existe, 409
-    `keypair_exists` (reemplazarlo rompería lo ya compartido).
+    `keypair_exists` (reemplazarlo rompería lo ya compartido). Solo PUT consume el
+    límite `account_keys`; consultar el material no consume ese cupo.
     """
+
+    throttle_scope = "account_keys"
 
     def get(self, request):
         if not request.user.has_keypair:
