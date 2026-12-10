@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from accounts.crypto_fields import IV_BYTES, SHARED_FILE_KEY_BYTES, WRAPPED_KEY_BYTES, Base64BytesField
 
+from .acrcloud import MAX_SAMPLE_BYTES
 from .models import ListeningHistory, Song
 
 PUBLIC_FILE_KEY_BYTES = 32  # AES-256
@@ -14,12 +15,12 @@ PUBLIC_FILE_KEY_BYTES = 32  # AES-256
 class PublishSerializer(serializers.Serializer):
     """
     PUT /publish: la File Key en claro (base64). Debe ser una clave AES-256.
-    `file_iv` (opcional) es el IV del material del que salió la llave: si ya no es
-    el actual (la llave se rotó), se rechaza con 409 `stale_key`.
+    `file_iv` identifica la versión que superó la revisión ACRCloud; es obligatorio
+    y se rechaza con 409 `stale_key` si ya no corresponde a la canción.
     """
 
     file_key = serializers.CharField(max_length=64)
-    file_iv = Base64BytesField(IV_BYTES, required=False)
+    file_iv = Base64BytesField(IV_BYTES)
 
     def validate_file_key(self, value):
         try:
@@ -29,6 +30,18 @@ class PublishSerializer(serializers.Serializer):
         if len(raw) != PUBLIC_FILE_KEY_BYTES:
             raise serializers.ValidationError("La llave debe tener 32 bytes (AES-256).")
         return base64.b64encode(raw).decode()  # forma canónica
+
+
+class CopyrightCheckSerializer(serializers.Serializer):
+    """Muestra MP3 temporal + IV de la versión que el navegador acaba de descifrar."""
+
+    sample = serializers.FileField(allow_empty_file=False)
+    file_iv = Base64BytesField(IV_BYTES)
+
+    def validate_sample(self, value):
+        if value.size > MAX_SAMPLE_BYTES:
+            raise serializers.ValidationError("La muestra supera el límite de 2 MB.")
+        return value
 
 
 class UnpublishSerializer(serializers.Serializer):

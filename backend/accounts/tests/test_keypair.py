@@ -6,8 +6,10 @@ bytes del formato correcto.
 
 import base64
 import os
+from unittest import mock
 
 from django.urls import reverse
+from rest_framework.throttling import ScopedRateThrottle
 
 from accounts.crypto_fields import RSA_SPKI_PREFIX
 from accounts.models import User
@@ -81,6 +83,16 @@ class KeyPairTests(AuthApiTestCase):
         self.client.credentials()
         self.assertEqual(self.client.get(reverse("me-keypair")).status_code, 401)
         self.assertEqual(self.put(keypair()).status_code, 401)
+
+    @mock.patch.object(ScopedRateThrottle, "THROTTLE_RATES", {"account_keys": "1/min"})
+    def test_keypair_write_is_throttled_but_get_is_not(self):
+        url = reverse("me-keypair")
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        first = keypair()
+        self.assertEqual(self.put(first).status_code, 201)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.put(keypair()).status_code, 429)
 
     def test_password_change_keeps_the_keypair(self):
         """La privada va envuelta con la Master Key, que no cambia al cambiar la contraseña."""

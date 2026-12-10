@@ -2,6 +2,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.throttling import WriteThrottleMixin
 from vault.services import SongNotFound, StaleKey
 from vault.views import SongPagination, serve_encrypted_blob
 
@@ -60,12 +61,14 @@ class SongSharesView(APIView):
         return Response(ShareSerializer(shares, many=True).data)
 
 
-class SongShareView(APIView):
+class SongShareView(WriteThrottleMixin, APIView):
     """
     PUT    /api/songs/{id}/shares/{username} {wrapped_file_key, role?, file_iv?} → 201 (nuevo) o 200
            (actualizado); 409 `stale_key` si `file_iv` ya no es el de la canción (File Key rotada).
     DELETE /api/songs/{id}/shares/{username} → 204, idempotente (revocar).
     """
+
+    throttle_scope = "sharing_writes"
 
     def put(self, request, song_id, username):
         serializer = ShareWriteSerializer(data=request.data)

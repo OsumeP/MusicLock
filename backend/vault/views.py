@@ -8,8 +8,11 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import services, stats
+from core.throttling import WriteThrottleMixin
+
+from . import acrcloud, services, stats
 from .serializers import (
+    CopyrightCheckSerializer,
     HistoryEntrySerializer,
     ListeningStatsSerializer,
     PublishSerializer,
@@ -36,8 +39,9 @@ class SongPagination(PageNumberPagination):
     max_page_size = 100
 
 
-class SongListCreateView(APIView):
+class SongListCreateView(WriteThrottleMixin, APIView):
     parser_classes = [MultiPartParser]
+    throttle_scope = "vault_uploads"
 
     def get(self, request):
         """
@@ -157,12 +161,14 @@ def _not_found() -> Response:
     return Response({"detail": "Canción no encontrada.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
 
-class SongDetailView(APIView):
+class SongDetailView(WriteThrottleMixin, APIView):
     """
     PATCH  /api/songs/{id} — editar título y/o artista.
     DELETE /api/songs/{id} — eliminar la canción, su blob y liberar la cuota.
     Canciones ajenas: 404 (igual que inexistentes).
     """
+
+    throttle_scope = "vault_writes"
 
     def patch(self, request, song_id):
         serializer = SongUpdateSerializer(data=request.data)
@@ -181,12 +187,14 @@ class SongDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class SongFavoriteView(APIView):
+class SongFavoriteView(WriteThrottleMixin, APIView):
     """
     PUT    /api/songs/{id}/favorite — marcar como favorita (idempotente).
     DELETE /api/songs/{id}/favorite — quitar la marca (idempotente).
     Ambas responden la canción actualizada. Canciones ajenas: 404.
     """
+
+    throttle_scope = "vault_writes"
 
     def put(self, request, song_id):
         return self._set(request, song_id, favorite=True)
@@ -206,13 +214,90 @@ def _stale_key() -> Response:
     return Response({"detail": error.message, "code": error.code}, status=status.HTTP_409_CONFLICT)
 
 
-class SongPublishView(APIView):
+class SongCopyrightCheckView(WriteThrottleMixin, APIView):
+    """POST /api/songs/{id}/copyright-check: revisa una muestra de una canción propia."""
+
+    parser_classes = [MultiPartParser]
+    throttle_scope = "copyright_checks"
+
+    def post(self, request, song_id):
+        # Limita el cuerpo antes de que DRF parsee el multipart.
+        declared = int(request.META.get("CONTENT_LENGTH") or 0)
+        if declared > acrcloud.MAX_SAMPLE_BYTES + MULTIPART_OVERHEAD_BYTES:
+            return Response(
+                {"detail": "La muestra supera el límite de 2 MB.", "code": "sample_too_large"},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        request_data = request.data
+        uploaded_sample = request_data.get("sample")
+        if getattr(uploaded_sample, "size", 0) > acrcloud.MAX_SAMPLE_BYTES:
+            return Response(
+                {"detail": "La muestra supera el límite de 2 MB.", "code": "sample_too_large"},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
+        serializer = CopyrightCheckSerializer(data=request_data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            decision = services.check_song_copyright(
+                request.user,
+                song_id,
+                data["file_iv"],
+                data["sample"],
+            )
+        except services.SongNotFound:
+            return _not_found()
+        except services.StaleKey:
+            return _stale_key()
+        except services.SongAlreadyPublic:
+            return Response(
+                {"detail": "La canción ya está publicada.", "code": "song_already_public"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except acrcloud.InvalidSample as error:
+            return Response(
+                {"detail": str(error), "code": "invalid_sample"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except acrcloud.ACRCloudNotConfigured:
+            logger.error("ACRCloud no está configurado; se bloqueó una publicación")
+            return Response(
+                {"detail": "La verificación de derechos no está configurada.", "code": "acrcloud_not_configured"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except acrcloud.ACRCloudUnavailable:
+            logger.warning("ACRCloud no está disponible; se bloqueó una publicación")
+            return Response(
+                {"detail": "No fue posible verificar la canción. Inténtalo de nuevo más tarde.", "code": "copyright_check_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        if decision.status == "match" and decision.match is not None:
+            match = decision.match
+            return Response({
+                "status": "match",
+                "match": {
+                    "title": match.title,
+                    "artist": match.artist,
+                    "album": match.album,
+                    "score": match.score,
+                },
+            })
+        return Response({"status": "no_match", "match": None})
+
+
+class SongPublishView(WriteThrottleMixin, APIView):
     """
-    PUT /api/songs/{id}/publish — hace pública la canción. Body: {"file_key": "<base64>",
-    "file_iv": "<base64, opcional>"}. Idempotente; responde la canción actualizada.
+    PUT /api/songs/{id}/publish — hace pública la canción tras una revisión ACRCloud
+    sin coincidencias. Body: {"file_key": "<base64>", "file_iv": "<base64>"}.
+    Idempotente; responde la canción actualizada.
     Canciones ajenas: 404. Material ya rotado: 409 `stale_key`.
     Para volverla privada: POST /api/songs/{id}/unpublish (rota la File Key).
     """
+
+    throttle_scope = "publishing"
 
     def put(self, request, song_id):
         serializer = PublishSerializer(data=request.data)
@@ -224,16 +309,21 @@ class SongPublishView(APIView):
             return _not_found()
         except services.StaleKey:
             return _stale_key()
+        except services.CopyrightCheckRequired:
+            error = services.CopyrightCheckRequired()
+            return Response({"detail": error.message, "code": error.code}, status=status.HTTP_409_CONFLICT)
         return Response(SongSerializer(song).data)
 
 
-class SongUnpublishView(APIView):
+class SongUnpublishView(WriteThrottleMixin, APIView):
     """
     POST /api/songs/{id}/unpublish (multipart) — vuelve privada la canción ROTANDO su
     File Key (ver `services.unpublish_song`): `file` (cifrado nuevo), `file_iv`,
     `wrapped_file_key`, `wrapped_key_iv` y `share_keys` (JSON). Idempotente si ya es
     privada. Errores: 404 ajena, 400 `size_mismatch`, 409 `shares_changed`, 503 almacenamiento.
     """
+
+    throttle_scope = "publishing"
 
     parser_classes = [MultiPartParser]
 
@@ -269,8 +359,10 @@ class SongUnpublishView(APIView):
         return Response(SongSerializer(song).data)
 
 
-class SongPlaysView(APIView):
+class SongPlaysView(WriteThrottleMixin, APIView):
     """POST /api/songs/{id}/plays — registra una reproducción (la llama el reproductor al empezar a sonar)."""
+
+    throttle_scope = "playback"
 
     def post(self, request, song_id):
         try:
@@ -281,12 +373,14 @@ class SongPlaysView(APIView):
         return Response(HistoryEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
 
 
-class HistoryView(APIView):
+class HistoryView(WriteThrottleMixin, APIView):
     """
     GET    /api/history?distinct=&page=&page_size= — reproducciones propias, la más
            reciente primero; `distinct=1` deja solo la última de cada canción.
     DELETE /api/history — borra todo el historial del usuario.
     """
+
+    throttle_scope = "vault_writes"
 
     def get(self, request):
         entries = services.history_for(request.user, distinct=request.query_params.get("distinct") in ("1", "true"))
